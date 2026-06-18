@@ -1,0 +1,991 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Failover Simulator — Reverse Proxy vs App-Layer</title>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+        :root {
+            --bg:       #0B0F1A;
+            --surface:  #111827;
+            --card:     #1A2235;
+            --border:   #253047;
+            --teal:     #00D4FF;
+            --teal-dim: #00D4FF22;
+            --green:    #10B981;
+            --amber:    #F59E0B;
+            --red:      #EF4444;
+            --muted:    #6B7280;
+            --text:     #E2E8F0;
+            --mono:     'JetBrains Mono', monospace;
+            --sans:     'Inter', sans-serif;
+        }
+
+        body {
+            background: var(--bg);
+            color: var(--text);
+            font-family: var(--sans);
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* ── HEADER ─────────────────────────────────────────────────── */
+        header {
+            border-bottom: 1px solid var(--border);
+            padding: 14px 24px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: var(--surface);
+            flex-shrink: 0;
+        }
+        .logo {
+            display: flex; align-items: center; gap: 10px;
+        }
+        .logo-dot {
+            width: 10px; height: 10px; border-radius: 50%;
+            background: var(--teal);
+            box-shadow: 0 0 8px var(--teal);
+            animation: pulse 2s infinite;
+        }
+        @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+        .logo-text { font-family: var(--mono); font-weight:700; font-size:14px; color:var(--teal); letter-spacing:.04em; }
+        .logo-sub  { font-size:11px; color:var(--muted); margin-top:1px; }
+
+        .mode-toggle {
+            display: flex; gap: 6px; background: var(--bg); border-radius: 8px; padding: 4px;
+        }
+        .mode-btn {
+            padding: 6px 14px; border-radius: 6px; border: 1px solid transparent;
+            font-family: var(--mono); font-size: 11px; font-weight: 600;
+            cursor: pointer; transition: all .2s; color: var(--muted); background: none;
+            letter-spacing:.03em;
+        }
+        .mode-btn.active {
+            background: var(--card); border-color: var(--border); color: var(--text);
+        }
+        .mode-btn.active.proxy  { color: var(--amber); border-color: var(--amber)44; }
+        .mode-btn.active.app    { color: var(--teal);  border-color: var(--teal)44;  }
+
+        /* ── LAYOUT ─────────────────────────────────────────────────── */
+        .main { display: flex; flex: 1; overflow: hidden; }
+
+        /* ── PROVIDERS PANEL ─────────────────────────────────────────── */
+        .providers {
+            width: 300px; flex-shrink: 0; border-right: 1px solid var(--border);
+            background: var(--surface); display: flex; flex-direction: column; overflow-y: auto;
+        }
+        .panel-title {
+            padding: 14px 16px 10px; font-size: 10px; font-weight: 600; color: var(--muted);
+            letter-spacing: .1em; text-transform: uppercase; border-bottom: 1px solid var(--border);
+            flex-shrink: 0;
+        }
+
+        .provider-card {
+            padding: 14px 16px; border-bottom: 1px solid var(--border);
+            transition: background .2s;
+        }
+        .provider-header {
+            display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;
+        }
+        .provider-name {
+            font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--text);
+        }
+        .breaker-badge {
+            font-family: var(--mono); font-size: 9px; font-weight: 700;
+            padding: 2px 7px; border-radius: 20px; letter-spacing: .06em;
+            text-transform: uppercase; border: 1px solid;
+            transition: all .3s;
+        }
+        .breaker-badge.closed   { color: var(--green); border-color: var(--green)55; background: var(--green)11; }
+        .breaker-badge.open     { color: var(--red);   border-color: var(--red)55;   background: var(--red)11;   }
+        .breaker-badge.halfopen { color: var(--amber); border-color: var(--amber)55; background: var(--amber)11;}
+
+        /* Health bar */
+        .health-row { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+        .health-label { font-size: 10px; color: var(--muted); width: 64px; flex-shrink:0; }
+        .health-track {
+            flex: 1; height: 5px; background: var(--border); border-radius: 3px; overflow: hidden;
+        }
+        .health-fill { height: 100%; border-radius: 3px; transition: width .4s, background .4s; }
+        .health-val  { font-family: var(--mono); font-size: 10px; width: 38px; text-align:right; }
+
+        /* Fault controls */
+        .fault-row { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+        .fault-label { font-size: 10px; color: var(--muted); }
+        .fault-select {
+            background: var(--bg); border: 1px solid var(--border); color: var(--text);
+            font-family: var(--mono); font-size: 10px; padding: 3px 6px; border-radius: 4px;
+            cursor: pointer;
+        }
+        .fault-select:focus { outline: 1px solid var(--teal); }
+
+        /* Latency info */
+        .latency-row {
+            display: flex; gap: 8px; margin-top: 8px;
+        }
+        .lat-chip {
+            flex: 1; background: var(--bg); border: 1px solid var(--border); border-radius: 4px;
+            padding: 4px 6px; text-align: center;
+        }
+        .lat-chip-label { font-size: 9px; color: var(--muted); }
+        .lat-chip-val   { font-family: var(--mono); font-size: 11px; font-weight: 700; margin-top: 1px; }
+
+        /* ── CENTRE: VISUALISER ──────────────────────────────────────── */
+        .visualiser {
+            flex: 1; display: flex; flex-direction: column; overflow: hidden;
+        }
+
+        /* Diagram */
+        .diagram-wrap {
+            flex-shrink: 0; padding: 16px 20px 0;
+        }
+        #flowCanvas {
+            width: 100%; height: 140px; display: block;
+            border: 1px solid var(--border); border-radius: 8px;
+            background: var(--bg);
+        }
+
+        /* Mode explanation banner */
+        .mode-banner {
+            margin: 10px 20px 0;
+            padding: 10px 14px;
+            border-radius: 6px;
+            border: 1px solid;
+            font-size: 12px;
+            line-height: 1.5;
+            transition: all .3s;
+        }
+        .mode-banner.proxy { border-color: var(--amber)55; background: var(--amber)08; color: var(--amber); }
+        .mode-banner.app   { border-color: var(--teal)44;  background: var(--teal)08;  color: var(--teal);  }
+        .mode-banner strong { font-weight: 700; }
+
+        /* Log */
+        .log-area { flex: 1; overflow-y: auto; padding: 12px 20px; }
+        .log-entry {
+            font-family: var(--mono); font-size: 11px; line-height: 1.7;
+            padding: 3px 0; border-bottom: 1px solid var(--border)44;
+            display: grid; grid-template-columns: 72px 90px 1fr auto;
+            gap: 8px; align-items: center;
+        }
+        .log-time { color: var(--muted); }
+        .log-method {
+            font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 3px;
+            text-align: center; border: 1px solid;
+        }
+        .log-method.read  { color: var(--teal);  border-color: var(--teal)44;  background: var(--teal)11;  }
+        .log-method.write { color: var(--amber); border-color: var(--amber)44; background: var(--amber)11; }
+        .log-msg { color: var(--text); }
+        .log-result {
+            font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 3px;
+            white-space: nowrap; border: 1px solid;
+        }
+        .log-result.ok       { color: var(--green); border-color: var(--green)44; background: var(--green)11; }
+        .log-result.fail     { color: var(--red);   border-color: var(--red)44;   background: var(--red)11;  }
+        .log-result.failover { color: var(--teal);  border-color: var(--teal)44;  background: var(--teal)11; }
+        .log-result.proxy-ok { color: var(--amber); border-color: var(--amber)44; background: var(--amber)11;}
+        .log-result.double   { color: var(--red);   border-color: var(--red)44;   background: var(--red)22;  }
+
+        /* ── RIGHT: STATS ────────────────────────────────────────────── */
+        .stats-panel {
+            width: 220px; flex-shrink: 0; border-left: 1px solid var(--border);
+            background: var(--surface); display: flex; flex-direction: column; overflow-y: auto;
+        }
+        .stat-block { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+        .stat-title { font-size: 10px; color: var(--muted); letter-spacing: .08em; text-transform: uppercase; margin-bottom: 10px; }
+        .stat-big {
+            font-family: var(--mono); font-size: 28px; font-weight: 700; line-height: 1;
+            transition: color .3s;
+        }
+        .stat-sub { font-size: 10px; color: var(--muted); margin-top: 4px; }
+        .stat-row { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; }
+        .stat-label { font-size: 11px; color: var(--muted); }
+        .stat-val   { font-family: var(--mono); font-size: 11px; font-weight: 600; }
+
+        /* Controls */
+        .controls { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+        .ctrl-title { font-size: 10px; color: var(--muted); letter-spacing:.08em; text-transform:uppercase; margin-bottom:10px; }
+        .ctrl-btn {
+            width: 100%; padding: 8px 12px; margin-bottom: 6px;
+            border-radius: 6px; border: 1px solid var(--border);
+            background: var(--card); color: var(--text);
+            font-family: var(--mono); font-size: 11px; font-weight: 600;
+            cursor: pointer; transition: all .2s; text-align: left;
+            display: flex; align-items: center; gap: 8px;
+        }
+        .ctrl-btn:hover { border-color: var(--teal)66; background: var(--teal)0A; color: var(--teal); }
+        .ctrl-btn .icon { font-size: 14px; }
+        .ctrl-btn.danger:hover { border-color: var(--red)66; background: var(--red)0A; color: var(--red); }
+        .ctrl-btn.running { border-color: var(--green)55; color: var(--green); background: var(--green)0A; }
+
+        /* key legend */
+        .legend { padding: 12px 16px; }
+        .legend-title { font-size: 10px; color: var(--muted); letter-spacing:.08em; text-transform:uppercase; margin-bottom:8px; }
+        .legend-row { display:flex; align-items:center; gap:6px; margin-bottom:5px; font-size:10px; color:var(--muted); }
+        .legend-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+    </style>
+</head>
+<body>
+
+<header>
+    <div class="logo">
+        <div class="logo-dot"></div>
+        <div>
+            <div class="logo-text">FAILOVER SIMULATOR</div>
+            <div class="logo-sub">Reverse proxy vs. app-layer service</div>
+        </div>
+    </div>
+    <div class="mode-toggle">
+        <button class="mode-btn proxy active" id="btnProxy" onclick="setMode('proxy')">⚡ REVERSE PROXY</button>
+        <button class="mode-btn app"   id="btnApp"   onclick="setMode('app')">🛡 APP-LAYER</button>
+    </div>
+</header>
+
+<div class="main">
+
+    <!-- PROVIDERS -->
+    <div class="providers">
+        <div class="panel-title">Providers</div>
+
+        <div class="provider-card" id="card-qn">
+            <div class="provider-header">
+                <div class="provider-name">QuickNode</div>
+                <div class="breaker-badge closed" id="badge-qn">CLOSED</div>
+            </div>
+            <div class="health-row">
+                <span class="health-label">Success</span>
+                <div class="health-track"><div class="health-fill" id="hf-qn-sr" style="width:100%;background:var(--green)"></div></div>
+                <span class="health-val" id="hv-qn-sr">100%</span>
+            </div>
+            <div class="health-row">
+                <span class="health-label">Latency</span>
+                <div class="health-track"><div class="health-fill" id="hf-qn-lat" style="width:20%;background:var(--teal)"></div></div>
+                <span class="health-val" id="hv-qn-lat">120ms</span>
+            </div>
+            <div class="fault-row">
+                <span class="fault-label">Inject fault</span>
+                <select class="fault-select" id="fault-qn" onchange="setFault('qn',this.value)">
+                    <option value="none">— none —</option>
+                    <option value="down">Full outage</option>
+                    <option value="slow">Slow (2 s)</option>
+                    <option value="http200err">Error as HTTP 200</option>
+                    <option value="wrong">Wrong answer</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="provider-card" id="card-tatum">
+            <div class="provider-header">
+                <div class="provider-name">Tatum</div>
+                <div class="breaker-badge closed" id="badge-tatum">CLOSED</div>
+            </div>
+            <div class="health-row">
+                <span class="health-label">Success</span>
+                <div class="health-track"><div class="health-fill" id="hf-tatum-sr" style="width:100%;background:var(--green)"></div></div>
+                <span class="health-val" id="hv-tatum-sr">100%</span>
+            </div>
+            <div class="health-row">
+                <span class="health-label">Latency</span>
+                <div class="health-track"><div class="health-fill" id="hf-tatum-lat" style="width:25%;background:var(--teal)"></div></div>
+                <span class="health-val" id="hv-tatum-lat">150ms</span>
+            </div>
+            <div class="fault-row">
+                <span class="fault-label">Inject fault</span>
+                <select class="fault-select" id="fault-tatum" onchange="setFault('tatum',this.value)">
+                    <option value="none">— none —</option>
+                    <option value="down">Full outage</option>
+                    <option value="slow">Slow (2 s)</option>
+                    <option value="http200err">Error as HTTP 200</option>
+                    <option value="wrong">Wrong answer</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="provider-card" id="card-alchemy">
+            <div class="provider-header">
+                <div class="provider-name">Alchemy (backup)</div>
+                <div class="breaker-badge closed" id="badge-alchemy">CLOSED</div>
+            </div>
+            <div class="health-row">
+                <span class="health-label">Success</span>
+                <div class="health-track"><div class="health-fill" id="hf-alchemy-sr" style="width:100%;background:var(--green)"></div></div>
+                <span class="health-val" id="hv-alchemy-sr">100%</span>
+            </div>
+            <div class="health-row">
+                <span class="health-label">Latency</span>
+                <div class="health-track"><div class="health-fill" id="hf-alchemy-lat" style="width:22%;background:var(--teal)"></div></div>
+                <span class="health-val" id="hv-alchemy-lat">130ms</span>
+            </div>
+            <div class="fault-row">
+                <span class="fault-label">Inject fault</span>
+                <select class="fault-select" id="fault-alchemy" onchange="setFault('alchemy',this.value)">
+                    <option value="none">— none —</option>
+                    <option value="down">Full outage</option>
+                    <option value="slow">Slow (2 s)</option>
+                    <option value="http200err">Error as HTTP 200</option>
+                    <option value="wrong">Wrong answer</option>
+                </select>
+            </div>
+        </div>
+    </div>
+
+    <!-- CENTRE VISUALISER -->
+    <div class="visualiser">
+        <div class="diagram-wrap">
+            <canvas id="flowCanvas"></canvas>
+        </div>
+
+        <div class="mode-banner proxy" id="modeBanner">
+            <strong>REVERSE PROXY mode:</strong> Routes by HTTP status only. Cannot read JSON-RPC error bodies.
+            Cannot translate between provider protocols. Treats all methods identically — retrying writes risks double-spend.
+        </div>
+
+        <div class="log-area" id="logArea">
+            <div class="log-entry" style="color:var(--muted);font-family:var(--mono);font-size:11px;grid-column:1/-1;padding:8px 0">
+                — Press START to begin sending requests —
+            </div>
+        </div>
+    </div>
+
+    <!-- RIGHT STATS -->
+    <div class="stats-panel">
+
+        <div class="stat-block">
+            <div class="stat-title">Availability</div>
+            <div class="stat-big" id="statAvail" style="color:var(--green)">—</div>
+            <div class="stat-sub">provider-attributable</div>
+            <div class="stat-row">
+                <span class="stat-label">Total sent</span>
+                <span class="stat-val" id="statTotal">0</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label">Succeeded</span>
+                <span class="stat-val" style="color:var(--green)" id="statOk">0</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label">Failed</span>
+                <span class="stat-val" style="color:var(--red)" id="statFail">0</span>
+            </div>
+            <div class="stat-row">
+                <span class="stat-label">Failovers</span>
+                <span class="stat-val" style="color:var(--teal)" id="statFo">0</span>
+            </div>
+        </div>
+
+        <div class="stat-block">
+            <div class="stat-title">Latency (p99)</div>
+            <div class="stat-big" id="statP99" style="color:var(--teal)">—</div>
+            <div class="stat-sub">milliseconds</div>
+            <div class="stat-row">
+                <span class="stat-label">p50</span>
+                <span class="stat-val" id="statP50">—</span>
+            </div>
+        </div>
+
+        <div class="stat-block" id="warnBlock" style="display:none;border-color:var(--red)44;background:var(--red)08">
+            <div class="stat-title" style="color:var(--red)">⚠ PROXY BLIND SPOTS</div>
+            <div id="warnList" style="font-size:10px;color:var(--red);line-height:1.7;font-family:var(--mono)"></div>
+        </div>
+
+        <div class="controls">
+            <div class="ctrl-title">Controls</div>
+            <button class="ctrl-btn" id="btnStart" onclick="toggleRun()">
+                <span class="icon">▶</span> Start traffic
+            </button>
+            <button class="ctrl-btn danger" onclick="resetSim()">
+                <span class="icon">↺</span> Reset
+            </button>
+        </div>
+
+        <div class="legend">
+            <div class="legend-title">Key</div>
+            <div class="legend-row"><div class="legend-dot" style="background:var(--green)"></div>Success / OK</div>
+            <div class="legend-row"><div class="legend-dot" style="background:var(--teal)"></div>Failover (app-layer)</div>
+            <div class="legend-row"><div class="legend-dot" style="background:var(--amber)"></div>Proxy saw HTTP 200</div>
+            <div class="legend-row"><div class="legend-dot" style="background:var(--red)"></div>Failed / error</div>
+        </div>
+
+    </div>
+</div>
+
+<script>
+    // ──────────────────────────────────────────────────────────────────
+    // STATE
+    // ──────────────────────────────────────────────────────────────────
+    let mode = 'proxy';   // 'proxy' | 'app'
+    let running = false;
+    let timer = null;
+
+    const providers = {
+        qn:      { name:'QuickNode', fault:'none', latency:120, successes:[], breakerState:'CLOSED', breakerOpenAt:0, probeCount:0, requestCount:0, failCount:0 },
+        tatum:   { name:'Tatum',     fault:'none', latency:150, successes:[], breakerState:'CLOSED', breakerOpenAt:0, probeCount:0, requestCount:0, failCount:0 },
+        alchemy: { name:'Alchemy',   fault:'none', latency:130, successes:[], breakerState:'CLOSED', breakerOpenAt:0, probeCount:0, requestCount:0, failCount:0 },
+    };
+
+    const stats = { total:0, ok:0, fail:0, failovers:0, latencies:[] };
+
+    const METHODS_READ  = ['eth_getBalance','eth_gasPrice','eth_getTransactionReceipt','eth_blockNumber','eth_feeHistory'];
+    const METHODS_WRITE = ['eth_sendRawTransaction'];
+    const BREAKER_THRESHOLD = 0.5;
+    const BREAKER_WINDOW    = 6;
+    const BREAKER_OPEN_MS   = 8000;
+    const PROXY_TIMEOUT     = 30000;
+    const APP_TIMEOUT       = 2000;
+
+    let warnings = new Set();
+
+    // ──────────────────────────────────────────────────────────────────
+    // CANVAS FLOW DIAGRAM
+    // ──────────────────────────────────────────────────────────────────
+    const canvas = document.getElementById('flowCanvas');
+    const ctx    = canvas.getContext('2d');
+    let packets  = [];
+    let animId   = null;
+
+    function resizeCanvas() {
+        const r = canvas.parentElement.getBoundingClientRect();
+        canvas.width  = r.width;
+        canvas.height = 140;
+    }
+    window.addEventListener('resize', () => { resizeCanvas(); drawDiagram(); });
+    resizeCanvas();
+
+    function nodeColor(pKey) {
+        const p = providers[pKey];
+        if (p.breakerState === 'OPEN')     return '#EF4444';
+        if (p.breakerState === 'HALF_OPEN') return '#F59E0B';
+        if (p.fault === 'down')            return '#EF4444';
+        if (p.fault === 'slow')            return '#F59E0B';
+        return '#10B981';
+    }
+
+    function drawDiagram() {
+        const W = canvas.width, H = canvas.height;
+        ctx.clearRect(0, 0, W, H);
+
+        const callerX   = 60,  callerY = H/2;
+        const forkX     = W*0.32;
+        const qnX       = W*0.62, qnY    = H*0.22;
+        const tatumX    = W*0.62, tatumY = H*0.5;
+        const alchemyX  = W*0.62, alchemyY = H*0.78;
+        const resX      = W*0.88, resY   = H/2;
+        const R = 14;
+
+        // Connection lines
+        function line(x1,y1,x2,y2,color,dash){
+            ctx.beginPath();
+            ctx.setLineDash(dash||[]);
+            ctx.strokeStyle = color;
+            ctx.lineWidth   = 1.5;
+            ctx.moveTo(x1,y1);
+            ctx.lineTo(x2,y2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // Caller → fork
+        line(callerX+R, callerY, forkX, callerY, '#253047');
+        // fork → providers
+        const pRows = [
+            {x:qnX, y:qnY, key:'qn', label:'QuickNode'},
+            {x:tatumX, y:tatumY, key:'tatum', label:'Tatum'},
+        ];
+        if (mode === 'app') pRows.push({x:alchemyX, y:alchemyY, key:'alchemy', label:'Alchemy'});
+
+        pRows.forEach(p => {
+            const dash = (mode === 'app' && p.key === 'alchemy') ? [4,4] : [];
+            line(forkX, callerY, forkX, p.y, '#253047', dash);
+            line(forkX, p.y, p.x-R, p.y, '#253047', dash);
+            line(p.x+R, p.y, resX-R, resY, '#253047');
+        });
+
+        // Node: caller
+        ctx.beginPath();
+        ctx.arc(callerX, callerY, R, 0, Math.PI*2);
+        ctx.fillStyle   = '#1A2235';
+        ctx.strokeStyle = '#00D4FF';
+        ctx.lineWidth   = 2;
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#00D4FF';
+        ctx.font = 'bold 8px JetBrains Mono';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('APP', callerX, callerY);
+
+        // Fork dot
+        ctx.beginPath();
+        ctx.arc(forkX, callerY, 5, 0, Math.PI*2);
+        ctx.fillStyle = '#00D4FF';
+        ctx.fill();
+
+        // Provider nodes
+        pRows.forEach(p => {
+            const c = nodeColor(p.key);
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, R, 0, Math.PI*2);
+            ctx.fillStyle   = '#0B0F1A';
+            ctx.strokeStyle = c;
+            ctx.lineWidth   = providers[p.key].breakerState === 'OPEN' ? 3 : 1.5;
+            ctx.fill(); ctx.stroke();
+
+            if (providers[p.key].breakerState === 'OPEN') {
+                // X mark
+                ctx.strokeStyle = c; ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.moveTo(p.x-5,p.y-5); ctx.lineTo(p.x+5,p.y+5); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(p.x+5,p.y-5); ctx.lineTo(p.x-5,p.y+5); ctx.stroke();
+            } else {
+                ctx.fillStyle = c;
+                ctx.font = 'bold 7px JetBrains Mono';
+                ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+                const short = p.key === 'qn' ? 'QN' : p.key === 'tatum' ? 'TAT' : 'ALT';
+                ctx.fillText(short, p.x, p.y);
+            }
+
+            ctx.fillStyle = '#6B7280';
+            ctx.font = '9px Inter';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+            ctx.fillText(p.label, p.x, p.y+R+4);
+        });
+
+        // Result node
+        ctx.beginPath();
+        ctx.arc(resX, resY, R, 0, Math.PI*2);
+        ctx.fillStyle   = '#1A2235';
+        ctx.strokeStyle = '#10B981';
+        ctx.lineWidth   = 2;
+        ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#10B981';
+        ctx.font = 'bold 7px JetBrains Mono';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('RES', resX, resY);
+
+        // Proxy label
+        if (mode === 'proxy') {
+            ctx.fillStyle = '#F59E0B33';
+            ctx.strokeStyle = '#F59E0B55';
+            ctx.lineWidth = 1;
+            roundRect(ctx, forkX-8, qnY-R-10, 14, H*0.6, 4);
+            ctx.fill(); ctx.stroke();
+            ctx.fillStyle = '#F59E0B';
+            ctx.font = 'bold 8px Inter';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.save(); ctx.translate(forkX-1, callerY); ctx.rotate(-Math.PI/2);
+            ctx.fillText('PROXY — HTTP only', 0, 0);
+            ctx.restore();
+        } else {
+            ctx.fillStyle = '#00D4FF';
+            ctx.font = 'bold 8px Inter';
+            ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+            ctx.fillText('App-layer engine', forkX, callerY - 18);
+            ctx.fillStyle = '#6B7280';
+            ctx.font = '8px Inter';
+            ctx.fillText('reads body · classifies method · hedges', forkX, callerY - 7);
+        }
+
+        // Animate packets
+        packets.forEach(pk => {
+            ctx.beginPath();
+            ctx.arc(pk.x, pk.y, 5, 0, Math.PI*2);
+            ctx.fillStyle = pk.color;
+            ctx.shadowBlur = 8; ctx.shadowColor = pk.color;
+            ctx.fill();
+            ctx.shadowBlur = 0;
+        });
+        ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    }
+
+    function roundRect(ctx,x,y,w,h,r){
+        ctx.beginPath();
+        ctx.moveTo(x+r,y); ctx.lineTo(x+w-r,y);
+        ctx.arcTo(x+w,y,x+w,y+r,r); ctx.lineTo(x+w,y+h-r);
+        ctx.arcTo(x+w,y+h,x+w-r,y+h,r); ctx.lineTo(x+r,y+h);
+        ctx.arcTo(x,y+h,x,y+h-r,r); ctx.lineTo(x,y+r);
+        ctx.arcTo(x,y,x+r,y,r); ctx.closePath();
+    }
+
+    function addPacket(targetKey, color) {
+        const W = canvas.width, H = canvas.height;
+        const forkX = W*0.32;
+        const provX = { qn: W*0.62, tatum: W*0.62, alchemy: W*0.62 };
+        const provY = { qn: H*0.22, tatum: H*0.5,  alchemy: H*0.78  };
+        const startX = 60, startY = H/2;
+        const resX = W*0.88, resY = H/2;
+
+        const targetX = provX[targetKey];
+        const targetY = provY[targetKey];
+
+        const waypoints = [
+            {x:startX, y:startY},
+            {x:forkX, y:startY},
+            {x:forkX, y:targetY},
+            {x:targetX, y:targetY},
+            {x:resX, y:resY},
+        ];
+
+        let seg = 0, t = 0;
+        const speed = 0.04;
+        const pk = { x:startX, y:startY, color, done:false };
+        packets.push(pk);
+
+        const step = () => {
+            if (seg >= waypoints.length - 1) { pk.done = true; return; }
+            const a = waypoints[seg], b = waypoints[seg+1];
+            t += speed;
+            if (t >= 1) { t = 0; seg++; if (seg >= waypoints.length-1){ pk.done=true; return; } }
+            pk.x = a.x + (b.x-a.x)*t;
+            pk.y = a.y + (b.y-a.y)*t;
+            setTimeout(step, 16);
+        };
+        setTimeout(step, 16);
+    }
+
+    function animLoop() {
+        packets = packets.filter(p => !p.done);
+        drawDiagram();
+        animId = requestAnimationFrame(animLoop);
+    }
+    animLoop();
+
+    // ──────────────────────────────────────────────────────────────────
+    // SIMULATION LOGIC
+    // ──────────────────────────────────────────────────────────────────
+    function setFault(key, val) { providers[key].fault = val; }
+    function setMode(m) {
+        mode = m;
+        document.getElementById('btnProxy').classList.toggle('active', m === 'proxy');
+        document.getElementById('btnApp').classList.toggle('active', m === 'app');
+        const banner = document.getElementById('modeBanner');
+        banner.className = 'mode-banner ' + m;
+        if (m === 'proxy') {
+            banner.innerHTML = '<strong>REVERSE PROXY mode:</strong> Routes by HTTP status only. Cannot read JSON-RPC error bodies. Cannot translate provider protocols. All methods treated identically — retrying writes risks double-spend.';
+        } else {
+            banner.innerHTML = '<strong>APP-LAYER mode:</strong> Reads response body to detect JSON-RPC errors. Per-provider adapters translate protocols. Classifies each method (read vs write) before deciding whether to retry or hedge. Circuit breakers + self-healing.';
+        }
+        if (running) { clearInterval(timer); timer = setInterval(tick, 1200); }
+    }
+
+    function updateBreaker(pKey) {
+        const p = providers[pKey];
+        const now = Date.now();
+        const win = p.successes.slice(-BREAKER_WINDOW);
+        if (win.length < 3) return;
+        const failRate = win.filter(x=>!x).length / win.length;
+
+        if (p.breakerState === 'CLOSED' && failRate >= BREAKER_THRESHOLD) {
+            p.breakerState = 'OPEN';
+            p.breakerOpenAt = now;
+            p.probeCount = 0;
+        } else if (p.breakerState === 'OPEN' && now - p.breakerOpenAt > BREAKER_OPEN_MS) {
+            p.breakerState = 'HALF_OPEN';
+        } else if (p.breakerState === 'HALF_OPEN') {
+            const recent = p.successes.slice(-2);
+            if (recent.length >= 2 && recent.every(x=>x)) p.breakerState = 'CLOSED';
+            else if (recent.length >= 2 && !recent[recent.length-1]) {
+                p.breakerState = 'OPEN'; p.breakerOpenAt = now;
+            }
+        }
+    }
+
+    function callProvider(pKey, isWrite) {
+        const p = providers[pKey];
+        p.requestCount++;
+
+        // Breaker gate (app-layer only)
+        if (mode === 'app' && p.breakerState === 'OPEN') {
+            return { ok:false, reason:'BREAKER_OPEN', latency:1, isHttp200Err:false };
+        }
+
+        const timeout = mode === 'proxy' ? PROXY_TIMEOUT : APP_TIMEOUT;
+
+        if (p.fault === 'down') {
+            const lat = Math.min(timeout, 29800 + Math.random()*400);
+            p.failCount++;
+            p.successes.push(false);
+            updateBreaker(pKey);
+            return { ok:false, reason:'CONNECTION_REFUSED', latency:lat, isHttp200Err:false };
+        }
+        if (p.fault === 'slow') {
+            const lat = 2000 + Math.random()*200;
+            if (lat > timeout) {
+                p.failCount++;
+                p.successes.push(false);
+                updateBreaker(pKey);
+                return { ok:false, reason:'TIMEOUT', latency:timeout, isHttp200Err:false };
+            }
+            p.successes.push(true);
+            updateBreaker(pKey);
+            return { ok:true, latency:lat, isHttp200Err:false };
+        }
+        if (p.fault === 'http200err') {
+            // Returns HTTP 200 but with JSON-RPC error body
+            const lat = p.latency + Math.random()*40;
+            // Proxy cannot detect this — app-layer can
+            if (mode === 'proxy') {
+                p.successes.push(true); // proxy thinks it succeeded
+                updateBreaker(pKey);
+                return { ok:true, latency:lat, isHttp200Err:true, proxyCantSee:true };
+            } else {
+                p.failCount++;
+                p.successes.push(false);
+                updateBreaker(pKey);
+                return { ok:false, reason:'JSON_RPC_ERR (-32603)', latency:lat, isHttp200Err:true };
+            }
+        }
+        if (p.fault === 'wrong') {
+            const lat = p.latency + Math.random()*40;
+            p.successes.push(true);
+            updateBreaker(pKey);
+            return { ok:true, latency:lat, isHttp200Err:false, wrongAnswer:true };
+        }
+
+        // Healthy
+        const lat = p.latency + (Math.random()-0.4)*30;
+        p.successes.push(true);
+        updateBreaker(pKey);
+        return { ok:true, latency:lat, isHttp200Err:false };
+    }
+
+    function tick() {
+        const isWrite = Math.random() < 0.2;
+        const method  = isWrite
+            ? METHODS_WRITE[0]
+            : METHODS_READ[Math.floor(Math.random()*METHODS_READ.length)];
+
+        stats.total++;
+        const time = new Date().toTimeString().slice(0,8);
+
+        let result, logClass, logLabel, packetColor, provUsed;
+
+        if (mode === 'proxy') {
+            // Proxy: call primary (qn) first, fall back on HTTP error/timeout
+            const r1 = callProvider('qn', isWrite);
+            provUsed = 'qn';
+
+            if (!r1.ok) {
+                // Proxy only retries on connection error / timeout, NOT on HTTP 200 error
+                const r2 = callProvider('tatum', isWrite);
+                provUsed = 'tatum';
+                if (r2.ok) {
+                    stats.ok++;
+                    result = r1.latency + r2.latency;
+                    logClass = 'proxy-ok'; logLabel = 'PROXY-REROUTE';
+                    packetColor = '#F59E0B';
+                } else {
+                    stats.fail++;
+                    result = r1.latency + r2.latency;
+                    logClass = 'fail'; logLabel = 'FAILED';
+                    packetColor = '#EF4444';
+                }
+            } else if (r1.proxyCantSee) {
+                // Proxy served the HTTP-200 error as success — caller gets wrong data
+                stats.ok++; // proxy counts it as ok
+                result = r1.latency;
+                logClass = 'proxy-ok'; logLabel = 'HTTP200-ERR';
+                packetColor = '#F59E0B';
+                warnings.add('HTTP 200 errors served as success');
+                showWarnings();
+            } else {
+                stats.ok++;
+                result = r1.latency;
+                logClass = 'ok'; logLabel = 'OK';
+                packetColor = '#10B981';
+            }
+
+            // Write retry warning
+            if (isWrite && !r1.ok) {
+                warnings.add('Write retried across providers (double-spend risk)');
+                showWarnings();
+            }
+
+        } else {
+            // App-layer: smart routing + failover + method classification
+            const primaryKeys = ['qn', 'tatum'];
+            const backupKey   = 'alchemy';
+            let totalLat = 0;
+            let succeeded = false;
+            let usedFailover = false;
+
+            for (const pKey of primaryKeys) {
+                const r = callProvider(pKey, isWrite);
+                provUsed = pKey;
+                totalLat += r.latency;
+                if (r.ok && !r.wrongAnswer) {
+                    succeeded = true;
+                    addPacket(pKey, '#10B981');
+                    break;
+                }
+                if (!r.ok && !isWrite) {
+                    // Try backup
+                    const rb = callProvider(backupKey, isWrite);
+                    totalLat += rb.latency;
+                    if (rb.ok) {
+                        succeeded = true;
+                        usedFailover = true;
+                        stats.failovers++;
+                        addPacket(backupKey, '#00D4FF');
+                        break;
+                    }
+                }
+                if (isWrite && !r.ok) {
+                    // DO NOT retry writes across providers
+                    break;
+                }
+            }
+
+            result = totalLat;
+            if (succeeded) {
+                stats.ok++;
+                if (usedFailover) { logClass='failover'; logLabel='FAILOVER'; packetColor='#00D4FF'; }
+                else              { logClass='ok';       logLabel='OK';       packetColor='#10B981'; }
+            } else {
+                stats.fail++;
+                logClass='fail'; logLabel='FAILED'; packetColor='#EF4444';
+                if (!usedFailover) addPacket(provUsed, '#EF4444');
+            }
+        }
+
+        if (!packetColor || (mode !== 'app' || logClass === 'fail')) {
+            addPacket(provUsed||'qn', packetColor||'#EF4444');
+        }
+
+        stats.latencies.push(result);
+        if (stats.latencies.length > 200) stats.latencies.shift();
+
+        updateStats();
+        addLog(time, method, isWrite, logClass, logLabel, Math.round(result));
+        updateProviderUI();
+    }
+
+    function updateStats() {
+        const avail = stats.total ? ((stats.ok/stats.total)*100).toFixed(1)+'%' : '—';
+        const el = document.getElementById('statAvail');
+        el.textContent = avail;
+        const pct = stats.total ? stats.ok/stats.total : 1;
+        el.style.color = pct >= 0.99 ? 'var(--green)' : pct >= 0.90 ? 'var(--amber)' : 'var(--red)';
+
+        document.getElementById('statTotal').textContent = stats.total;
+        document.getElementById('statOk').textContent    = stats.ok;
+        document.getElementById('statFail').textContent  = stats.fail;
+        document.getElementById('statFo').textContent    = stats.failovers;
+
+        if (stats.latencies.length) {
+            const sorted = [...stats.latencies].sort((a,b)=>a-b);
+            const p99  = Math.round(sorted[Math.floor(sorted.length*0.99)] || sorted[sorted.length-1]);
+            const p50  = Math.round(sorted[Math.floor(sorted.length*0.50)]);
+            const p99El = document.getElementById('statP99');
+            p99El.textContent = p99 + 'ms';
+            p99El.style.color = p99 > 5000 ? 'var(--red)' : p99 > 1000 ? 'var(--amber)' : 'var(--teal)';
+            document.getElementById('statP50').textContent = p50 + 'ms';
+        }
+    }
+
+    function addLog(time, method, isWrite, cls, label, lat) {
+        const area = document.getElementById('logArea');
+        const d    = document.createElement('div');
+        d.className = 'log-entry';
+        const mType = isWrite ? 'write' : 'read';
+        const mLabel = isWrite ? 'WRITE' : 'READ';
+        d.innerHTML = `
+    <span class="log-time">${time}</span>
+    <span class="log-method ${mType}">${mLabel} ${method.replace('eth_','')}</span>
+    <span class="log-msg">${method} → ${lat}ms</span>
+    <span class="log-result ${cls}">${label}</span>
+  `;
+        // Remove placeholder
+        const ph = area.querySelector('[style*="grid-column"]');
+        if (ph) ph.remove();
+        area.insertBefore(d, area.firstChild);
+        // Keep last 80 entries
+        while (area.children.length > 80) area.removeChild(area.lastChild);
+    }
+
+    function updateProviderUI() {
+        Object.entries(providers).forEach(([key, p]) => {
+            // Breaker badge
+            const badge = document.getElementById('badge-'+key);
+            if (badge) {
+                badge.textContent = p.breakerState.replace('_',' ');
+                badge.className   = 'breaker-badge ' + p.breakerState.toLowerCase().replace('_','');
+            }
+            // Success rate
+            const win = p.successes.slice(-20);
+            const sr  = win.length ? ((win.filter(x=>x).length/win.length)*100).toFixed(0) : 100;
+            const srEl = document.getElementById('hv-qn-sr')?.parentElement;
+            const hfSr = document.getElementById('hf-'+key+'-sr');
+            const hvSr = document.getElementById('hv-'+key+'-sr');
+            if (hfSr) {
+                hfSr.style.width      = sr+'%';
+                hfSr.style.background = sr >= 90 ? 'var(--green)' : sr >= 70 ? 'var(--amber)' : 'var(--red)';
+            }
+            if (hvSr) hvSr.textContent = sr+'%';
+
+            // Latency bar
+            const lat   = p.fault === 'slow' ? 2000 : p.fault === 'down' ? 0 : p.latency;
+            const latPct = Math.min(100, (lat/3000)*100);
+            const hfLat  = document.getElementById('hf-'+key+'-lat');
+            const hvLat  = document.getElementById('hv-'+key+'-lat');
+            if (hfLat) {
+                hfLat.style.width      = latPct+'%';
+                hfLat.style.background = lat > 1000 ? 'var(--red)' : lat > 500 ? 'var(--amber)' : 'var(--teal)';
+            }
+            if (hvLat) hvLat.textContent = p.fault === 'down' ? '—' : lat+'ms';
+        });
+    }
+
+    function showWarnings() {
+        const block = document.getElementById('warnBlock');
+        const list  = document.getElementById('warnList');
+        if (warnings.size) {
+            block.style.display = 'block';
+            list.innerHTML = [...warnings].map(w => `• ${w}`).join('<br>');
+        }
+    }
+
+    function toggleRun() {
+        running = !running;
+        const btn = document.getElementById('btnStart');
+        if (running) {
+            btn.innerHTML = '<span class="icon">⏹</span> Stop traffic';
+            btn.classList.add('running');
+            timer = setInterval(tick, 1100);
+        } else {
+            btn.innerHTML = '<span class="icon">▶</span> Start traffic';
+            btn.classList.remove('running');
+            clearInterval(timer);
+        }
+    }
+
+    function resetSim() {
+        clearInterval(timer);
+        running = false;
+        const btn = document.getElementById('btnStart');
+        btn.innerHTML = '<span class="icon">▶</span> Start traffic';
+        btn.classList.remove('running');
+
+        stats.total = 0; stats.ok = 0; stats.fail = 0; stats.failovers = 0; stats.latencies = [];
+        Object.values(providers).forEach(p => {
+            p.successes = []; p.breakerState = 'CLOSED'; p.breakerOpenAt = 0;
+            p.requestCount = 0; p.failCount = 0; p.fault = 'none';
+        });
+        // Reset selects
+        document.querySelectorAll('.fault-select').forEach(s => s.value = 'none');
+        warnings.clear();
+        document.getElementById('warnBlock').style.display = 'none';
+        document.getElementById('warnList').innerHTML = '';
+        document.getElementById('logArea').innerHTML = '<div class="log-entry" style="color:var(--muted);font-family:var(--mono);font-size:11px;grid-column:1/-1;padding:8px 0">— Press START to begin sending requests —</div>';
+        updateStats();
+        updateProviderUI();
+        packets = [];
+        drawDiagram();
+    }
+
+    // Initial draw
+    drawDiagram();
+    updateProviderUI();
+</script>
+</body>
+</html>
